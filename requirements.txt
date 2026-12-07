@@ -1,0 +1,7 @@
+dxcam==0.0.5
+mss==9.0.2
+opencv-python==4.10.0.84
+numpy==1.26.4
+pynput==1.7.7
+pywin32==306
+imageio-ffmpeg==0.5.1
