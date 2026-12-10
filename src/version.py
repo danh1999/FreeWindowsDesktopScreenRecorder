@@ -1,2 +1,2 @@
-# Overwritten by the release workflow from the git tag (v1.2.3 -> "1.2.3").
+# The app version. Change it and push to main to publish a release (the workflow tags it v<version>).
 __version__ = "1.1.3"

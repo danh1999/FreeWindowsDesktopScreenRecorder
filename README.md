@@ -44,7 +44,7 @@ Every release is built automatically, installed and self-tested on **Windows 10 
 
 ## Releasing a new version (maintainer)
 
-Double-click **release.bat**. It reads the version from `src/version.py`, or you can pass one: `release.bat 1.2.0`. It commits, pushes and tags the release. GitHub Actions (`.github/workflows/release.yml`) then builds, tests and publishes it in about 10 minutes.
+Change the version in `src/version.py` and push to main (or run **release.bat**, which also pushes a `v<version>` tag). Either way the workflow builds, tests and publishes the release in about 15 minutes.
 
 ## Run / build locally
 

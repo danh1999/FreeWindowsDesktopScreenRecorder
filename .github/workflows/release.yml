@@ -1,11 +1,16 @@
 name: Build, test & release
 
-# Push a tag like v1.1.0 -> builds the Windows installer and the Mac app,
-# runs the built app's self-test on Windows 10 & 11 class machines and macOS,
-# then publishes a GitHub Release. Installed copies update themselves from it.
+# Release by either:
+#   - changing the version in src/version.py and pushing to main, or
+#   - pushing a tag like v1.2.0.
+# Builds the Windows installer and the Mac app, runs the built app's self-test
+# on Windows 10 & 11 class machines and macOS, then publishes a GitHub Release
+# (tag v<version>). Installed copies update themselves from it.
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+    paths: ["src/version.py"]
   workflow_dispatch:
 
 permissions:
@@ -115,7 +120,7 @@ jobs:
           path: "*.dmg"
 
   release:
-    if: github.ref_type == 'tag' && !cancelled() && needs.windows.result == 'success' && needs.test-windows.result == 'success'
+    if: (github.ref_type == 'tag' || github.ref == 'refs/heads/main') && !cancelled() && needs.windows.result == 'success' && needs.test-windows.result == 'success'
     needs: [windows, test-windows, mac]
     runs-on: ubuntu-latest
     steps:
@@ -125,5 +130,8 @@ jobs:
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ needs.windows.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: v${{ needs.windows.outputs.version }}
           files: out/*
           generate_release_notes: true

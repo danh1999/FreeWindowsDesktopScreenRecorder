@@ -1,5 +1,5 @@
 @echo off
-rem Publish a new version: commits everything, pushes, and tags it.
+rem Publish a new version: set it in src\version.py (or pass it), then this commits and pushes.
 rem GitHub then builds + tests the Windows installer and Mac app (~10 min)
 rem and installed copies offer the update on their next start.
 rem Usage: release.bat 1.1.0   (or just double-click and type the number)
@@ -14,11 +14,11 @@ set VER=%VER: =%
 set VER=%VER:"=%
 echo Releasing version %VER%
 git config --global --add safe.directory "%CD:\=/%" >nul 2>nul
+python scripts\set_version.py %VER% >nul 2>nul || py scripts\set_version.py %VER% >nul 2>nul
+git pull --rebase --autostash origin main || goto :err
 git add -A || goto :err
 git commit -m "Reel Recorder %VER%" || echo (nothing new to commit)
 git push origin main || goto :err
-git tag v%VER% || goto :err
-git push origin v%VER% || goto :err
 echo.
 echo Done. Watch the build here (about 10 minutes):
 echo   https://github.com/danh1999/FreeWindowsDesktopScreenRecorder/actions

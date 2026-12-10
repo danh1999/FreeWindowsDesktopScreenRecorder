@@ -11,7 +11,7 @@ v = sys.argv[1].lstrip("vV")
 nums = [int(n) for n in re.findall(r"\d+", v)[:4]]
 nums += [0] * (4 - len(nums))
 (root / "src" / "version.py").write_text(
-    '# Overwritten by the release workflow from the git tag (v1.2.3 -> "1.2.3").\n'
+    '# The app version. Change it and push to main to publish a release (the workflow tags it v<version>).\n'
     f'__version__ = "{v}"\n', encoding="utf-8")
 vi = root / "installer" / "version_info.txt"
 s = vi.read_text(encoding="utf-8")
