@@ -1,7 +1,8 @@
-name: Build installer & release
+name: Build, test & release
 
-# Push a tag like v1.0.1 -> builds ReelRecorder-Setup-1.0.1.exe and publishes a
-# GitHub Release. Installed copies see it on next start and update themselves.
+# Push a tag like v1.1.0 -> builds the Windows installer and the Mac app,
+# runs the built app's self-test on Windows 10 & 11 class machines and macOS,
+# then publishes a GitHub Release. Installed copies update themselves from it.
 on:
   push:
     tags: ["v*"]
@@ -11,54 +12,109 @@ permissions:
   contents: write
 
 jobs:
-  build:
-    runs-on: windows-latest
+  windows:
+    runs-on: windows-2022
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: pip
-
       - name: Work out version
+        id: ver
         shell: pwsh
         run: |
           if ($env:GITHUB_REF_TYPE -eq "tag") { $v = $env:GITHUB_REF_NAME.TrimStart("v") }
           else { $v = (Select-String -Path src/version.py -Pattern '"(.+)"').Matches[0].Groups[1].Value }
           python scripts/set_version.py $v
           "VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller==6.11.1
-
       - name: Build app (PyInstaller)
         run: pyinstaller --noconfirm ReelRecorder.spec
-
-      - name: Smoke test imports in the built app folder
-        shell: pwsh
-        run: |
-          if (-not (Test-Path dist/ReelRecorder/ReelRecorder.exe)) { throw "exe missing" }
-          $ff = Get-ChildItem -Recurse dist/ReelRecorder/_internal/imageio_ffmpeg -Filter "ffmpeg*.exe"
-          if (-not $ff) { throw "bundled ffmpeg missing" }
-
       - name: Build installer (Inno Setup)
         shell: pwsh
         run: |
           choco install innosetup -y --no-progress
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$env:VERSION" installer\ReelRecorder.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
-
       - uses: actions/upload-artifact@v4
         with:
-          name: ReelRecorder-Setup-${{ env.VERSION }}
+          name: windows-installer
           path: dist/installer/*.exe
 
-      - name: Publish GitHub Release
-        if: github.ref_type == 'tag'
-        uses: softprops/action-gh-release@v2
+  test-windows:
+    needs: windows
+    strategy:
+      fail-fast: false
+      matrix:
+        # Server 2022 = Windows 10 (21H2) core, Server 2025 = Windows 11 (24H2) core
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@v4
         with:
-          files: dist/installer/*.exe
+          name: windows-installer
+      - name: Install silently, then run the installed app's self-test
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem *.exe | Select-Object -First 1
+          $p = Start-Process $setup.FullName -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "installer exit code $($p.ExitCode)" }
+          $exe = "$env:LOCALAPPDATA\Programs\Reel Recorder\ReelRecorder.exe"
+          if (-not (Test-Path $exe)) { throw "not installed at $exe" }
+          Get-Process ReelRecorder -ErrorAction SilentlyContinue | Stop-Process -Force
+          $t = Start-Process $exe -ArgumentList "--selftest" -Wait -PassThru
+          Get-Content "$env:APPDATA\ReelRecorder\selftest.txt"
+          if ($t.ExitCode -ne 0) { throw "self-test failed on ${{ matrix.os }}" }
+
+  mac:
+    runs-on: macos-14   # Apple Silicon
+    needs: windows
+    env:
+      VERSION: ${{ needs.windows.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: python scripts/set_version.py "$VERSION"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller==6.11.1
+      - name: Build app (PyInstaller)
+        run: pyinstaller --noconfirm ReelRecorder.spec
+      - name: Self-test the built app
+        run: |
+          "dist/Reel Recorder.app/Contents/MacOS/ReelRecorder" --selftest
+          cat "$HOME/Library/Application Support/ReelRecorder/selftest.txt" 2>/dev/null || true
+      - name: Make disk image
+        run: |
+          mkdir -p dmg && cp -R "dist/Reel Recorder.app" dmg/ && ln -s /Applications dmg/Applications
+          cp LICENSE dmg/LICENSE.txt && cp THIRD-PARTY-NOTICES.md dmg/
+          hdiutil create -volname "Reel Recorder" -srcfolder dmg -ov -format UDZO "ReelRecorder-mac-$VERSION.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-dmg
+          path: "*.dmg"
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [windows, test-windows, mac]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: out/*
           generate_release_notes: true

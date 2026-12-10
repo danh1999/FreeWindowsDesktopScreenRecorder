@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from dataclasses import asdict, fields
 
 from config import Config
 
 
 def app_data_dir() -> str:
-    base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    if sys.platform == "darwin":
+        base = os.path.expanduser("~/Library/Application Support")
+    else:
+        base = os.environ.get("APPDATA") or os.path.expanduser("~")
     path = os.path.join(base, "ReelRecorder")
     os.makedirs(path, exist_ok=True)
     return path
@@ -43,7 +47,23 @@ def load() -> Config:
                 setattr(cfg, f.name, value)
             except (TypeError, ValueError):
                 pass
+    _migrate(cfg, data)
     return cfg
+
+
+def _migrate(cfg: Config, data: dict) -> None:
+    old = int(data.get("settings_version", 1))
+    if old < 2:
+        # v1.1: still zone default changed 30% -> 22%; move people still on the old default.
+        if abs(cfg.reel_center_zone - 0.30) < 1e-6:
+            cfg.reel_center_zone = 0.22
+        cfg.mini_bar = True
+        # Keystrokes now stay longer and stack up to 4.
+        for name, old, new in (("overlay_duration_ms", 1600, 3000), ("overlay_fade_ms", 350, 600),
+                               ("overlay_max_items", 3, 4)):
+            if getattr(cfg, name) == old:
+                setattr(cfg, name, new)
+    cfg.settings_version = 2
 
 
 def save(cfg: Config) -> None:

@@ -106,6 +106,23 @@ _KEY_LABEL = {
 class _Chip:
     text: str
     born: float
+    count: int = 1
+    # Vertical position in "slots" (0 = newest, at the bottom), animated
+    # from slot_from to slot_to starting at moved_at.
+    slot_from: float = -0.7
+    slot_to: float = 0.0
+    moved_at: float = 0.0
+    leaving: float = 0.0   # time it was pushed out of the stack (fades fast)
+    created: float = 0.0   # first shown (for the fade-in)
+
+    def slot(self, now: float, dur: float = 0.22) -> float:
+        t = min(1.0, max(0.0, (now - self.moved_at) / dur))
+        t = 1 - (1 - t) ** 3  # ease-out
+        return self.slot_from + (self.slot_to - self.slot_from) * t
+
+    @property
+    def label(self) -> str:
+        return f"{self.text}  x{self.count}" if self.count > 1 else self.text
 
 
 class KeystrokeOverlay:
@@ -190,11 +207,21 @@ class KeystrokeOverlay:
         if self.cfg.modifiers_only and not mods:
             return
         combo = " + ".join(mods + [label])
+        now = time.monotonic()
+        max_items = max(1, self.cfg.overlay_max_items)
         with self._lock:
-            self._chips.append(_Chip(combo, time.monotonic()))
-            # trim history
-            if len(self._chips) > self.cfg.overlay_max_items * 2:
-                self._chips = self._chips[-self.cfg.overlay_max_items * 2 :]
+            live = [c for c in self._chips if not c.leaving]
+            last = live[-1] if live else None
+            if last is not None and last.text == combo and now - last.born < 1.5:
+                last.count += 1          # repeated key: "Ctrl + Z  x3"
+                last.born = now
+                return
+            for c in live:               # everything slides up one slot
+                c.slot_from, c.slot_to, c.moved_at = c.slot(now), c.slot_to + 1, now
+                if c.slot_to >= max_items:
+                    c.leaving = now
+            self._chips.append(_Chip(combo, now, moved_at=now, created=now))
+            self._chips = self._chips[-(max_items * 3):]
 
     def _on_release(self, key) -> None:
         if key in _MODIFIER_KEYS:
@@ -204,6 +231,9 @@ class KeystrokeOverlay:
                     self._active_mods.remove(label)
 
     # -- rendering --------------------------------------------------------
+    # Older chips sit higher up and get dimmer; at most overlay_max_items show.
+    _SLOT_ALPHA = (1.0, 0.82, 0.62, 0.45, 0.32)
+
     def draw(self, frame: np.ndarray, ui: float = 1.0) -> None:
         if not self.cfg.show_keystrokes:
             return
@@ -212,11 +242,10 @@ class KeystrokeOverlay:
         fade = max(self.cfg.overlay_fade_ms / 1000.0, 1e-3)
 
         with self._lock:
-            chips = [c for c in self._chips if (now - c.born) < life]
-            self._chips = chips[-self.cfg.overlay_max_items * 2 :]
-            visible = chips[-self.cfg.overlay_max_items :]
-
-        if not visible:
+            self._chips = [c for c in self._chips
+                           if (now - c.born) < life and not (c.leaving and now - c.leaving > 0.3)]
+            chips = list(self._chips)
+        if not chips:
             return
 
         h, w = frame.shape[:2]
@@ -225,47 +254,56 @@ class KeystrokeOverlay:
         scale = self.cfg.overlay_font_scale * ui
         thickness = max(2, int(round(scale * 2)))
         pad_x, pad_y = int(28 * scale / 1.4), int(18 * scale / 1.4)
-        gap = int(18 * scale / 1.4)
+        gap = int(16 * scale / 1.4)
+        (_, th), base = cv2.getTextSize("Ag", font, scale, thickness)
+        box_h = th + base + pad_y * 2
+        step = box_h + gap
 
-        # Stack newest at the bottom.
-        y_cursor = h - margin
-        for chip in reversed(visible):
+        for chip in chips:
+            slot = chip.slot(now)
+            alpha = self._SLOT_ALPHA[min(len(self._SLOT_ALPHA) - 1, max(0, int(round(slot))))]
             age = now - chip.born
-            alpha = 1.0
-            if age > life - fade:
-                alpha = max(0.0, (life - age) / fade)
-
-            (tw, th), base = cv2.getTextSize(chip.text, font, scale, thickness)
+            shown = now - (chip.created or chip.born)
+            if shown < 0.12:                     # fade in
+                alpha *= shown / 0.12
+            if age > life - fade:                # fade out at end of life
+                alpha *= max(0.0, (life - age) / fade)
+            if chip.leaving:                     # pushed off the top
+                alpha *= max(0.0, 1 - (now - chip.leaving) / 0.3)
+            if alpha <= 0.01:
+                continue
+            (tw, _), _ = cv2.getTextSize(chip.label, font, scale, thickness)
             box_w = tw + pad_x * 2
-            box_h = th + base + pad_y * 2
-
             if self.cfg.overlay_corner == "bottom-right":
                 x1 = w - margin
                 x0 = x1 - box_w
-            else:  # bottom-left
+            else:
                 x0 = margin
                 x1 = x0 + box_w
-            y1 = y_cursor
+            y1 = int(h - margin - slot * step)
             y0 = y1 - box_h
-
-            self._blend_chip(frame, chip.text, x0, y0, x1, y1, alpha, font, scale, thickness, pad_x, pad_y, th, base)
-            y_cursor = y0 - gap
+            self._blend_chip(frame, chip.label, x0, y0, x1, y1, alpha, font, scale,
+                             thickness, pad_x, pad_y, th, base)
 
     @staticmethod
     def _blend_chip(frame, text, x0, y0, x1, y1, alpha, font, scale, thickness, pad_x, pad_y, th, base):
-        x0 = max(0, x0)
-        y0 = max(0, y0)
-        x1 = min(frame.shape[1], x1)
-        y1 = min(frame.shape[0], y1)
-        if x1 <= x0 or y1 <= y0:
+        fx0, fy0 = max(0, x0), max(0, y0)
+        fx1, fy1 = min(frame.shape[1], x1), min(frame.shape[0], y1)
+        if fx1 <= fx0 or fy1 <= fy0:
             return
-        roi = frame[y0:y1, x0:x1]
+        roi = frame[fy0:fy1, fx0:fx1]
         layer = roi.copy()
-        # Rounded-ish background: filled rect (kept simple and fast).
-        cv2.rectangle(layer, (0, 0), (x1 - x0 - 1, y1 - y0 - 1), (28, 28, 28), -1)
-        cv2.rectangle(layer, (0, 0), (x1 - x0 - 1, y1 - y0 - 1), (90, 90, 90), 2)
-        text_org = (pad_x, pad_y + th)
-        cv2.putText(layer, text, text_org, font, scale, (255, 255, 255), thickness, cv2.LINE_AA)
+        bw, bh = x1 - x0, y1 - y0
+        ox, oy = x0 - fx0, y0 - fy0  # chip origin inside the clipped roi
+        r = max(4, min(bh // 3, 22))
+        fill = (34, 30, 27)
+        # rounded rectangle
+        cv2.rectangle(layer, (ox + r, oy), (ox + bw - r, oy + bh), fill, -1)
+        cv2.rectangle(layer, (ox, oy + r), (ox + bw, oy + bh - r), fill, -1)
+        for cx, cy in ((ox + r, oy + r), (ox + bw - r, oy + r), (ox + r, oy + bh - r), (ox + bw - r, oy + bh - r)):
+            cv2.circle(layer, (cx, cy), r, fill, -1, cv2.LINE_AA)
+        cv2.putText(layer, text, (ox + pad_x, oy + pad_y + th), font, scale, (255, 255, 255),
+                    thickness, cv2.LINE_AA)
         cv2.addWeighted(layer, alpha, roi, 1 - alpha, 0, roi)
 
 

@@ -1,21 +1,25 @@
-MIT License
+Reel Recorder
+Copyright (c) 2026 danh1999. All rights reserved.
 
-Copyright (c) 2026 danh1999
+You may download, install and use Reel Recorder free of charge, for personal
+or commercial work, and you may share links to the official download page:
+https://github.com/danh1999/FreeWindowsDesktopScreenRecorder/releases
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+Without prior written permission from the copyright holder you may NOT:
+  - copy, modify, adapt or reuse the source code or any part of it;
+  - publish, redistribute, sell, rent or sublicense the software or any
+    modified version of it;
+  - remove or alter this notice or the app's name and branding.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+The source code is published for transparency only. Viewing it does not grant
+any licence to use it.
+
+Reel Recorder includes third-party components that remain under their own
+licences; see THIRD-PARTY-NOTICES.md. Nothing in this notice limits the rights
+those licences give you over those components.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR ITS USE.

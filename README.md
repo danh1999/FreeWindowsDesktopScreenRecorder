@@ -1,76 +1,71 @@
 <p align="center"><img src="assets/icon.png" width="128" alt="Reel Recorder icon"></p>
 
-# Reel Recorder: free Windows desktop screen recorder
+# Reel Recorder: free desktop screen recorder for Windows and Mac
 
-A Windows screen recorder with a small settings panel. It records your **full screen** or **just one program** (Chrome, Photoshop…), in **normal size**, a **vertical 1080×1920 Instagram Reel** that follows your mouse, or **both at once**. Keyboard shortcuts and mouse clicks can show on screen. Installed copies **update themselves** from GitHub Releases.
+A screen recorder with a clean dark panel. It records your **full screen**, **just one app** (Chrome, Photoshop…) or a **window you pick**. Choose **normal size**, a **vertical 1080×1920 Instagram Reel** that follows your mouse, or **both at once**. It can also record your **microphone** and the **computer's sound**, and show your **keyboard shortcuts and mouse clicks** on screen. Installed copies **update themselves**.
 
 ## Install
 
-1. Open **[Releases](https://github.com/danh1999/FreeWindowsDesktopScreenRecorder/releases)** and download `ReelRecorder-Setup-x.y.z.exe`.
-2. Run it. It installs for your user account only, so you won't get an admin prompt. It adds a Start-menu shortcut and, if you tick the box, a desktop shortcut.
-3. Open **Reel Recorder** from the Start menu.
+Go to **[Releases](https://github.com/danh1999/FreeWindowsDesktopScreenRecorder/releases)**, then:
 
-When a new version is released, the app offers to install it the next time it starts. It downloads the update, installs it in place and restarts itself. You can also press **App → Check now**.
+| | Download | Notes |
+|---|---|---|
+| **Windows 10 / 11** (64-bit) | `ReelRecorder-Setup-x.y.z.exe` | Installs for your user account only, so there's no admin prompt. Updates install themselves and the app restarts. |
+| **Mac** (Apple Silicon, macOS 11+) | `ReelRecorder-mac-x.y.z.dmg` | Open it and drag **Reel Recorder** into Applications. The app isn't signed yet, so the first time macOS blocks it. Go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. On macOS 14 and earlier you can instead right-click the app and choose **Open**. |
 
-## Settings panel
+Every release is built automatically, installed and self-tested on **Windows 10 (21H2 core)**, **Windows 11 (24H2 core)** and **macOS** before it's published.
 
+## Using it
+
+- **Record:** press the red button or **F9**. **F11** pauses and resumes. **F10** shows or hides the preview.
+- **While recording:** the panel shrinks to a small floating bar with the timer, Pause and Stop buttons. You can drag the bar anywhere. Turn this off under ⚙.
+- Files save to `Videos\Reel Recorder` (Mac: `Movies/Reel Recorder`), or to any folder you choose.
+
+### Settings
 | Section | Options |
 |---|---|
-| **What to record** | Full screen (choose the monitor) · Active program (whichever app you were last using) · Specific window (pick from a list) |
-| **Video format** | Normal size · Instagram Reel 9:16 only · Both at the same time · FPS 24/30/60 · Quality |
-| **Reel camera** | Still zone (default: middle 30%) · Follow speed (calm ↔ snappy) |
-| **On-screen extras** | Keyboard shortcuts on/off (corner, combos only) · Mouse clicks & scrolls on/off · Draw mouse pointer |
-| **Preview** | Live preview window on/off (F10) |
-| **Save videos to** | Pick any folder (default `Videos\Reel Recorder`) · Open folder |
-| **App** | Hide the panel and preview from recordings · Minimise when recording starts · Hotkeys on/off · Auto-check for updates |
+| **What to record** | Full screen (choose the monitor) · Active app (the last app you clicked into) · Pick window |
+| **Video format** | Normal · Reel only (9:16) · Both at once · 24/30/60 FPS · Quality |
+| **Reel camera** | Still zone (default: middle 22%) · Follow speed |
+| **Audio** | Microphone (pick your headset or USB mic) · Computer sound |
+| **On screen** | Keyboard shortcuts (corner; option to show combos only) · Mouse clicks & scrolls · Mouse pointer · Live preview |
+| **⚙ App** | Hide the panel from recordings · Mini bar while recording · Hotkeys · Auto-update · Encoder (GPU or CPU) |
 
-Settings are saved automatically to `%APPDATA%\ReelRecorder\settings.json`.
+### Good to know
+- **Recordings always play at real speed.** If your PC can't capture every frame, the recorder repeats the last frame rather than speeding the video up. The status line tells you when that's happening (for example "capturing 18 fps"). To fix it, choose 24 FPS or record a smaller area.
+- **Graphics-card encoding:** NVIDIA, Intel and AMD encoders on Windows, and VideoToolbox on Mac, are used automatically when available. They're much faster than CPU encoding.
+- **Reel camera:** the frame stays still while your mouse is inside the still zone. Once the mouse leaves it, the frame glides smoothly until the mouse is centred again.
+- **Keyboard shortcuts** stay on screen for about 3 seconds. New ones appear at the bottom and push older ones up, and older ones dim. At most 4 show at once, and repeats show as `Ctrl + Z  x3`.
+- **Computer sound on Windows** records whatever you hear through your current output, speakers or headphones. With headphones, your mic won't pick up the computer's sound.
+- **Computer sound on Mac** needs the free [BlackHole](https://existential.audio/blackhole/) driver. Set up a Multi-Output Device so you can still hear the sound, then choose BlackHole in the panel.
+- **Mac permissions:** the first time, macOS asks for **Screen Recording**, **Accessibility/Input Monitoring** (for hotkeys and on-screen keys) and **Microphone**. Grant them, then reopen the app.
+- **Windows:** hiding the panel from recordings needs Windows 10 version 2004 (May 2020) or later, which includes every Windows 11. On older versions the panel can simply appear in recordings.
+- **Recording a window** captures that window's area of the screen, so anything you drag on top of it will appear too.
 
-### Hotkeys
-**F9** record/stop · **F11** pause/resume · **F10** preview on/off
+## Releasing a new version (maintainer)
 
-### How the Reel camera follows you
-The 9:16 frame holds still while the cursor stays inside the middle strip (30% by default). When the cursor leaves that strip, the camera glides over until the cursor is back in the centre, then stops. The motion is a critically damped spring with a speed limit, so it eases in and out with no jumps or overshoot. If you whip the mouse outside the frame, the camera speeds up to catch it.
-
-### Active program / specific window
-- **Active program**: click into the app you want, then press **F9**, or click back on the panel and press Record. The panel always records the last *other* app you used. The window is locked when recording starts.
-- **Specific window**: open the dropdown to list the open windows. If you restart, the app finds the window again by its title or program.
-- Window recording captures the window's area of the screen, so anything you drag on top of it will appear. If you resize the window while recording, the video keeps its size and the window is letter-boxed into it.
-
-## Releasing a new version (for the maintainer)
-
-```powershell
-git tag v1.0.1
-git push origin v1.0.1
-```
-
-GitHub Actions (`.github/workflows/release.yml`) builds the exe with PyInstaller, wraps it in an Inno Setup installer and publishes a GitHub Release. Every installed copy picks up the update.
+Double-click **release.bat**. It reads the version from `src/version.py`, or you can pass one: `release.bat 1.2.0`. It commits, pushes and tags the release. GitHub Actions (`.github/workflows/release.yml`) then builds, tests and publishes it in about 10 minutes.
 
 ## Run / build locally
 
 ```powershell
 run.bat          # run from source (creates .venv on first run)
-build.bat        # build dist\installer\ReelRecorder-Setup-<version>.exe (needs Inno Setup 6)
-python src\main.py --mode both --source active   # headless command-line mode
+build.bat        # Windows installer -> dist\installer\ (needs Inno Setup 6)
+ReelRecorder.exe --selftest    # check an installed copy; results in %APPDATA%\ReelRecorder\selftest.txt
 ```
 
 ## Project layout
 
 ```
-src/app.py        settings panel (Tkinter) + hotkeys + updater UI
-src/recorder.py   capture → render → ffmpeg engine (runs in a background thread)
+src/app.py        panel, mini bar, preview (customtkinter)
+src/recorder.py   capture → render → encode engine, real-time pacing, audio mixing
+src/audio.py      microphone + computer-sound capture (soundcard)
 src/camera.py     Reel 9:16 cursor-follow camera
-src/capture.py    dxcam (fast) / mss screen + window-region capture
-src/overlay.py    cursor, click/scroll ripples, keystroke chips
-src/winutil.py    Win32 helpers: active window, window list, hide-from-capture
-src/updater.py    GitHub Releases self-update
-installer/        Inno Setup script + exe version info
+src/overlay.py    cursor, click/scroll ripples, stacked keystroke chips
+src/capture.py    dxcam / mss screen and window capture
+src/winutil.py    Windows helpers · src/macutil.py  Mac helpers (plat.py picks one)
+src/updater.py    self-update from GitHub Releases
+src/selftest.py   --selftest checks run by CI on every build
 ```
 
-## Notes
-- ffmpeg is bundled (via `imageio-ffmpeg`), so there is nothing extra to install.
-- Hiding the panel from recordings needs Windows 10 version 2004 or later.
-- If shortcuts don't appear while an elevated (admin) app is focused, run Reel Recorder as administrator.
-- Logs: `%APPDATA%\ReelRecorder\log.txt`.
-
-MIT licensed.
+Free to use. © 2026 danh1999, all rights reserved: see [LICENSE](LICENSE) and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Logs: `%APPDATA%\ReelRecorder\log.txt` (Mac: `~/Library/Application Support/ReelRecorder/log.txt`).

@@ -61,9 +61,11 @@ def fetch_latest(timeout: float = 8.0) -> Optional[Release]:
         raise
     tag = data.get("tag_name") or ""
     url = ""
+    want_mac = sys.platform == "darwin"
     for asset in data.get("assets", []):
-        name = asset.get("name", "")
-        if name.lower().endswith(".exe") and "setup" in name.lower():
+        name = asset.get("name", "").lower()
+        if (want_mac and name.endswith(".dmg")) or (
+                not want_mac and name.endswith(".exe") and "setup" in name):
             url = asset.get("browser_download_url", "")
             break
     return Release(tag.lstrip("vV"), url, data.get("html_url") or RELEASES_PAGE,
@@ -89,7 +91,13 @@ def download(url: str, progress: Optional[Callable[[float], None]] = None) -> st
 
 
 def run_installer(path: str) -> None:
-    """Start the installer detached; the caller should then exit the app."""
+    """Start the installer detached; the caller should then exit the app.
+
+    macOS: opens the downloaded .dmg; drag Reel Recorder into Applications.
+    """
+    if sys.platform == "darwin":
+        subprocess.Popen(["open", path])
+        return
     flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
     subprocess.Popen(
         [path, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"],

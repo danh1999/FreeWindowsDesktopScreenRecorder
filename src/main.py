@@ -11,9 +11,9 @@ from __future__ import annotations
 import argparse
 import threading
 
-import winutil
+import plat
 
-winutil.set_dpi_aware()
+plat.set_dpi_aware()
 
 from pynput import keyboard  # noqa: E402
 
@@ -54,8 +54,8 @@ def parse_args():
     cfg.show_keystrokes = cfg.show_keystrokes and not a.no_keys
     if a.no_mouse:
         cfg.show_clicks = cfg.show_scrolls = False
-    if a.no_preview:
-        cfg.preview = False
+    cfg.preview = False  # the preview window lives in the panel app
+    _ = a.no_preview
     cfg.modifiers_only, cfg.overlay_corner = a.modifiers_only, a.corner
     cfg.quit_key = "f12"
     return cfg

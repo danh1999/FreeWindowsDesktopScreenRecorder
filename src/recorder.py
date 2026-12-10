@@ -7,7 +7,13 @@ One background loop runs for the life of the app. Each frame it:
   3. renders the active output "tracks":
        - "full": the source at its own size (letter-boxed if a window resizes)
        - "reel": a 9:16 crop that follows the cursor, 1080x1920
-  4. writes them to ffmpeg while recording, and/or shows the live preview.
+  4. writes them to ffmpeg while recording, and/or hands a small copy to the
+     app's preview window.
+
+Timing: frames are written against the wall clock, so if capture or encoding
+can't keep up the last frame is repeated instead of the video speeding up.
+Audio (mic / computer sound) is recorded alongside to WAV and mixed into the
+MP4(s) when recording stops.
 
 The GUI / hotkeys never touch the encoders directly: they post requests that
 the loop applies between frames, so there are no threading races.
@@ -18,23 +24,24 @@ changes (overlays, preview, capture source) apply instantly.
 from __future__ import annotations
 
 import os
+import queue
 import subprocess
 import sys
 import threading
 import time
 from datetime import datetime
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
 
-import winutil
+import plat
+from audio import AudioCapture
 from camera import Camera
 from capture import RegionCapture, get_screen_capture
 from config import Config
 from overlay import KeystrokeOverlay, MouseOverlay, draw_cursor
 
-PREVIEW_TITLE = "Reel Recorder - preview"
 CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
 
@@ -47,23 +54,81 @@ def _get_ffmpeg_exe() -> str:
         return "ffmpeg"
 
 
-def _cursor_pos() -> Tuple[int, int]:
-    try:
-        import win32api
+_mouse_ctl = None
 
-        return win32api.GetCursorPos()
-    except Exception:  # noqa: BLE001
+
+def _cursor_pos() -> Tuple[int, int]:
+    """Cursor in screen coordinates (pixels on Windows, points on macOS)."""
+    global _mouse_ctl
+    if sys.platform == "win32":
+        try:
+            import win32api
+
+            return win32api.GetCursorPos()
+        except Exception:  # noqa: BLE001
+            pass
+    if _mouse_ctl is None:
         from pynput.mouse import Controller
 
-        return tuple(int(v) for v in Controller().position)  # type: ignore[return-value]
+        _mouse_ctl = Controller()
+    x, y = _mouse_ctl.position
+    return int(x), int(y)
 
 
 def _even(v: int) -> int:
     return max(2, int(v) // 2 * 2)
 
 
+_HW_ENCODERS = (("h264_videotoolbox",) if sys.platform == "darwin"
+                else ("h264_nvenc", "h264_qsv", "h264_amf"))  # NVIDIA, Intel, AMD
+_encoder_cache: Optional[str] = None
+
+
+def _encoder_works(name: str) -> bool:
+    """Encode a few tiny frames to see if this GPU encoder really works here."""
+    w, h, n = 256, 256, 5
+    cmd = [_get_ffmpeg_exe(), "-hide_banner", "-loglevel", "error",
+           "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{w}x{h}", "-r", "30",
+           "-i", "-", "-c:v", name, "-pix_fmt", "yuv420p", "-f", "null", "-"]
+    try:
+        res = subprocess.run(cmd, input=bytes(w * h * 3 * n), stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, timeout=15, creationflags=CREATE_NO_WINDOW)
+        return res.returncode == 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def pick_encoder(cfg: Config) -> str:
+    """GPU encoder if one works (much faster), else x264 on the CPU."""
+    global _encoder_cache
+    if cfg.encoder == "cpu":
+        return "libx264"
+    if _encoder_cache is None:
+        _encoder_cache = next((e for e in _HW_ENCODERS if _encoder_works(e)), "libx264")
+        print(f"[recorder] video encoder: {_encoder_cache}")
+    return _encoder_cache
+
+
+def _encoder_args(cfg: Config) -> List[str]:
+    enc = pick_encoder(cfg)
+    q = cfg.crf
+    if enc == "h264_nvenc":
+        return ["-c:v", enc, "-preset", "p4", "-rc", "vbr", "-cq", str(q + 1), "-b:v", "0"]
+    if enc == "h264_qsv":
+        return ["-c:v", enc, "-preset", "faster", "-global_quality", str(q + 2)]
+    if enc == "h264_videotoolbox":
+        return ["-c:v", enc, "-q:v", str(max(30, 90 - q * 2)), "-realtime", "1"]
+    if enc == "h264_amf":
+        return ["-c:v", enc, "-quality", "speed", "-rc", "cqp", "-qp_i", str(q), "-qp_p", str(q + 2)]
+    return ["-c:v", "libx264", "-preset", cfg.preset, "-crf", str(q)]
+
+
 class Track:
-    """One output file + its ffmpeg encoder."""
+    """One output file + its ffmpeg encoder, fed from its own writer thread.
+
+    The writer thread means a slow encoder never stalls screen capture; frames
+    queue up briefly instead.
+    """
 
     def __init__(self, cfg: Config, name: str, width: int, height: int):
         self.cfg = cfg
@@ -73,16 +138,20 @@ class Track:
         self.proc: Optional[subprocess.Popen] = None
         self.path = ""
         self.frames = 0
+        self.failed = False
+        self._q: "queue.Queue" = queue.Queue(maxsize=6)
+        self._thread: Optional[threading.Thread] = None
 
     def open(self, path: str) -> None:
         self.path = path
         self.frames = 0
+        self.failed = False
         cmd = [
             _get_ffmpeg_exe(), "-y",
             "-f", "rawvideo", "-pix_fmt", "bgr24",
             "-s", f"{self.width}x{self.height}", "-r", str(self.cfg.fps),
             "-i", "-", "-an",
-            "-c:v", "libx264", "-preset", self.cfg.preset, "-crf", str(self.cfg.crf),
+            *_encoder_args(self.cfg),
             "-pix_fmt", "yuv420p", "-movflags", "+faststart",
             path,
         ]
@@ -90,23 +159,39 @@ class Track:
             cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW,
         )
+        self._thread = threading.Thread(target=self._writer, daemon=True, name=f"writer-{self.name}")
+        self._thread.start()
 
-    def write(self, frame: np.ndarray) -> bool:
-        if self.proc and self.proc.stdin:
+    def _writer(self) -> None:
+        while True:
+            item = self._q.get()
+            if item is None:
+                return
+            data, count = item
             try:
-                self.proc.stdin.write(frame.tobytes())
-                self.frames += 1
-                return True
-            except (BrokenPipeError, OSError, ValueError):
-                return False
-        return False
+                for _ in range(count):
+                    self.proc.stdin.write(data)  # type: ignore[union-attr]
+            except (BrokenPipeError, OSError, ValueError, AttributeError):
+                self.failed = True
+
+    def write(self, frame: np.ndarray, count: int = 1) -> bool:
+        """Queue a frame to be written `count` times (count > 1 fills gaps)."""
+        if self.failed or self.proc is None or count < 1:
+            return not self.failed
+        self._q.put((frame.tobytes(), count))
+        self.frames += count
+        return True
 
     def close(self) -> None:
+        if self._thread is not None:
+            self._q.put(None)
+            self._thread.join(timeout=60)
+            self._thread = None
         if self.proc is not None:
             try:
                 if self.proc.stdin:
                     self.proc.stdin.close()
-                self.proc.wait(timeout=30)
+                self.proc.wait(timeout=60)
             except Exception:  # noqa: BLE001
                 self.proc.kill()
             self.proc = None
@@ -118,26 +203,36 @@ class Recorder:
         self.keys = KeystrokeOverlay(cfg)
         self.mouse = MouseOverlay(cfg)
         self.region = RegionCapture()
-        self.tracker = winutil.ForegroundTracker()
+        self.tracker = plat.ForegroundTracker()
 
         self.recording = False
         self.paused = False
+        self.saving = False
         self.tracks: List[Track] = []
+        self.audio: List[AudioCapture] = []
         self.last_files: List[str] = []
         self.error = ""
         self.source_label = ""
+        self.capture_fps = 0.0
         self.on_event: Optional[Callable[[str], None]] = None  # GUI callback
+
+        # Latest preview image (small BGR array) for the app to show.
+        self.preview_image: Optional[np.ndarray] = None
+        self.preview_seq = 0
 
         self._requests: List[str] = []
         self._req_lock = threading.Lock()
         self._locked_hwnd: Optional[int] = None
         self._window_hwnd: Optional[int] = None
         self._camera: Optional[Camera] = None
-        self._last_src: Optional[np.ndarray] = None
-        self._last_origin = (0, 0)
-        self._win: Optional[str] = None
+        self._last = None  # (img, origin, k)
         self._rec_frames = 0
         self._frame_err = False
+        self._rec_start = 0.0
+        self._pause_started = 0.0
+        self._paused_total = 0.0
+        self._last_loop = 0.0
+        self._final_paths: Dict[str, str] = {}
 
     # -- requests from GUI / hotkeys (thread-safe) ------------------------
     def request(self, what: str) -> None:
@@ -159,7 +254,11 @@ class Recorder:
 
     @property
     def elapsed(self) -> float:
-        return self._rec_frames / max(1, self.cfg.fps)
+        """Real recorded time (wall clock, pauses excluded)."""
+        if not self.recording:
+            return 0.0
+        now = self._pause_started if self.paused else time.monotonic()
+        return max(0.0, now - self._rec_start - self._paused_total)
 
     def _emit(self, what: str) -> None:
         if self.on_event:
@@ -172,37 +271,52 @@ class Recorder:
     def _target_hwnd(self) -> Optional[int]:
         src = self.cfg.source
         if src == "active":
-            if self.recording and winutil.is_window(self._locked_hwnd):
+            if self.recording and plat.is_window(self._locked_hwnd):
                 return self._locked_hwnd
             return self.tracker.last
         if src == "window":
-            if not winutil.is_window(self._window_hwnd):
-                self._window_hwnd = winutil.find_window(self.cfg.window_title, self.cfg.window_exe)
+            if not plat.is_window(self._window_hwnd):
+                self._window_hwnd = plat.find_window(self.cfg.window_title, self.cfg.window_exe)
             return self._window_hwnd
         return None
 
-    def _grab_source(self) -> Tuple[Optional[np.ndarray], Tuple[int, int]]:
-        """Return (BGR image, (screen_x, screen_y) of its top-left)."""
+    def _limit(self, img: np.ndarray, k: float) -> Tuple[np.ndarray, float]:
+        """Scale very large captures down so processing keeps up."""
+        mw = self.cfg.max_capture_width
+        h, w = img.shape[:2]
+        if mw and w > mw:
+            f = mw / w
+            img = cv2.resize(img, (mw, max(2, int(h * f))), interpolation=cv2.INTER_AREA)
+            k *= f
+        return img, k
+
+    def _grab_source(self):
+        """Return (BGR image, (screen_x, screen_y) of its top-left, pixels per screen unit)."""
         if self.cfg.source == "screen":
             cap = get_screen_capture(self.cfg.monitor_index)
-            self.source_label = f"Monitor {self.cfg.monitor_index + 1} ({cap.width}x{cap.height})"
-            return cap.grab(), (cap.left, cap.top)
+            frame = cap.grab()
+            k = frame.shape[1] / max(1, cap.width)
+            self.source_label = f"Monitor {self.cfg.monitor_index + 1} · {frame.shape[1]}×{frame.shape[0]}"
+            img, k = self._limit(frame, k)
+            return img, (cap.left, cap.top), k
 
         hwnd = self._target_hwnd()
         if not hwnd:
-            self.source_label = ("Click into the program you want to record"
+            self.source_label = ("Click into the app you want to record"
                                  if self.cfg.source == "active" else "Chosen window not found")
-            return None, (0, 0)
-        if winutil.is_minimised(hwnd):
+            return None, (0, 0), 1.0
+        if plat.is_minimised(hwnd):
             self.source_label = "Window is minimised"
-            return self._last_src, self._last_origin
-        rect = winutil.window_rect(hwnd)
+            return self._last if self._last else (None, (0, 0), 1.0)
+        rect = plat.window_rect(hwnd)
         img = self.region.grab(rect)
         if img is None:
-            return self._last_src, self._last_origin
-        title = winutil.window_title(hwnd) or winutil.window_exe(hwnd)
-        self.source_label = f"{title[:60]} ({rect[2] - rect[0]}x{rect[3] - rect[1]})"
-        return img, (rect[0], rect[1])
+            return self._last if self._last else (None, (0, 0), 1.0)
+        k = img.shape[1] / max(1, rect[2] - rect[0])
+        title = plat.window_title(hwnd) or plat.window_exe(hwnd)
+        self.source_label = f"{title[:48]} · {img.shape[1]}×{img.shape[0]}"
+        img, k = self._limit(img, k)
+        return img, (rect[0], rect[1]), k
 
     # -- recording --------------------------------------------------------
     def _video_folder(self) -> str:
@@ -231,7 +345,6 @@ class Recorder:
         if mode in ("full", "both"):
             fw = self.cfg.full_width or src_w
             fh = self.cfg.full_height or src_h
-            # Keep within what x264 handles comfortably.
             if fw > 3840:
                 fh, fw = int(fh * 3840 / fw), 3840
             tracks.append(Track(self.cfg, "full", _even(fw), _even(fh)))
@@ -242,7 +355,7 @@ class Recorder:
             return
         if self.cfg.source == "active":
             self._locked_hwnd = self.tracker.poll()
-        src, _ = self._grab_source()
+        src, _, _ = self._grab_source()
         if src is None:
             self.error = "Nothing to record yet: " + (self.source_label or "no source")
             self._emit("error")
@@ -251,10 +364,15 @@ class Recorder:
         self.tracks = self._build_tracks(w, h)
         stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
         multi = len(self.tracks) > 1
+        want_audio = self.cfg.record_mic or self.cfg.record_system
+        self._final_paths = {}
         try:
             for t in self.tracks:
-                t.open(self._path_for(t, stamp, multi))
-                print(f"[recorder] RECORDING [{t.name}] {t.width}x{t.height} -> {t.path}")
+                final = self._path_for(t, stamp, multi)
+                self._final_paths[t.name] = final
+                # With audio, video goes to a temp file and is muxed on stop.
+                t.open(final[:-4] + ".video-only.mp4" if want_audio else final)
+                print(f"[recorder] RECORDING [{t.name}] {t.width}x{t.height} -> {final}")
         except Exception as exc:  # noqa: BLE001
             for t in self.tracks:
                 t.close()
@@ -262,40 +380,120 @@ class Recorder:
             self.error = f"Could not start encoder: {exc}"
             self._emit("error")
             return
+
         self.error = ""
         self._rec_frames = 0
+        self._paused_total = 0.0
+        self.capture_fps = 0.0
+        self._last_loop = 0.0
         self.paused = False
+        self._rec_start = time.monotonic()
         self.recording = True
+
+        self.audio = []
+        tmp = os.path.join(self._video_folder(), f".{self.cfg.filename_prefix}_{stamp}")
+        for kind, on, dev in (("mic", self.cfg.record_mic, self.cfg.mic_device),
+                              ("system", self.cfg.record_system, self.cfg.system_device)):
+            if on:
+                a = AudioCapture(kind, dev, lambda: self.elapsed, lambda: self.paused)
+                a.start(f"{tmp}.{kind}.wav")
+                self.audio.append(a)
         self._emit("started")
 
     def _stop(self) -> None:
         if not self.recording:
             return
+        final_seconds = self.elapsed
         self.recording = False
         self.paused = False
         self._locked_hwnd = None
-        files = []
-        for t in self.tracks:
+        tracks, audio, finals = self.tracks, self.audio, dict(self._final_paths)
+        self.tracks, self.audio = [], []
+        self.saving = True
+        self._emit("saving")
+        threading.Thread(target=self._finish, args=(tracks, audio, finals, final_seconds),
+                         daemon=True, name="finish").start()
+
+    def _finish(self, tracks, audio, finals, final_seconds) -> None:
+        """Close encoders, stop audio and mix it in (runs off the capture loop)."""
+        files, errors = [], []
+        for t in tracks:
             t.close()
-            if t.frames:
-                files.append(t.path)
-            print(f"[recorder] stopped [{t.name}] {t.frames} frames -> {t.path}")
-        self.tracks = []
+        wavs = []
+        for a in audio:
+            p = a.stop(final_seconds)
+            if p:
+                wavs.append(p)
+            if a.error:
+                errors.append(a.error)
+        for t in tracks:
+            if not t.frames:
+                continue
+            final = finals.get(t.name, t.path)
+            if t.path != final:
+                if wavs and self._mux(t.path, wavs, final):
+                    _remove(t.path)
+                else:
+                    os.replace(t.path, final)
+                    if wavs:
+                        errors.append("Couldn't add the audio; saved video only")
+            files.append(final)
+            print(f"[recorder] saved [{t.name}] {t.frames} frames -> {final}")
+        for w in wavs:
+            _remove(w)
+        for a in audio:
+            _remove(a.path)
         self.last_files = files
+        if errors:
+            self.error = "; ".join(errors)
+        self.saving = False
         self._emit("stopped")
+
+    @staticmethod
+    def _mux(video: str, wavs: List[str], out: str) -> bool:
+        cmd = [_get_ffmpeg_exe(), "-y", "-hide_banner", "-loglevel", "error", "-i", video]
+        for w in wavs:
+            cmd += ["-i", w]
+        if len(wavs) == 1:
+            cmd += ["-map", "0:v", "-map", "1:a"]
+        else:
+            chains = "".join(f"[{i + 1}:a]aformat=sample_rates=48000:channel_layouts=stereo[a{i}];"
+                             for i in range(len(wavs)))
+            ins = "".join(f"[a{i}]" for i in range(len(wavs)))
+            cmd += ["-filter_complex",
+                    f"{chains}{ins}amix=inputs={len(wavs)}:duration=longest,volume={len(wavs)}[aout]",
+                    "-map", "0:v", "-map", "[aout]"]
+        cmd += ["-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest",
+                "-movflags", "+faststart", out]
+        try:
+            res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                 timeout=1800, creationflags=CREATE_NO_WINDOW)
+            if res.returncode != 0:
+                print(f"[recorder] mux failed: {res.stderr.decode(errors='replace')[-400:]}")
+            return res.returncode == 0 and os.path.exists(out)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[recorder] mux failed: {exc}")
+            return False
 
     def _handle_requests(self) -> None:
         with self._req_lock:
             reqs, self._requests = self._requests, []
         for r in reqs:
             if r == "toggle":
-                self._stop() if self.recording else self._start()
-            elif r == "start":
+                if self.recording:
+                    self._stop()
+                elif not self.saving:
+                    self._start()
+            elif r == "start" and not self.saving:
                 self._start()
             elif r == "stop":
                 self._stop()
             elif r == "pause" and self.recording:
                 self.paused = not self.paused
+                if self.paused:
+                    self._pause_started = time.monotonic()
+                else:
+                    self._paused_total += time.monotonic() - self._pause_started
                 self._emit("paused" if self.paused else "resumed")
 
     # -- rendering --------------------------------------------------------
@@ -303,22 +501,22 @@ class Recorder:
     def _ui_scale(w: int, h: int) -> float:
         return max(0.55, min(2.0, min(w, h) / 1080.0))
 
-    def _render_reel(self, src, origin, cx, cy) -> np.ndarray:
+    def _render_reel(self, src, origin, k, cx, cy) -> np.ndarray:
         h, w = src.shape[:2]
         if self._camera is None:
             self._camera = Camera(self.cfg, w, h)
         self._camera.set_source_size(w, h)
         ox, oy = origin
-        x0, y0, x1, y1 = self._camera.update(cx - ox, cy - oy)
+        x0, y0, x1, y1 = self._camera.update((cx - ox) * k, (cy - oy) * k)
         crop = src[y0:y1, x0:x1]
         ow, oh = self.cfg.out_width, self.cfg.out_height
         out = cv2.resize(crop, (ow, oh), interpolation=cv2.INTER_LINEAR)
-        sx = ow / max(1, x1 - x0)
-        sy = oh / max(1, y1 - y0)
-        self._draw_overlays(out, ox + x0, oy + y0, sx, sy, cx, cy)
+        sx = ow / max(1, x1 - x0) * k
+        sy = oh / max(1, y1 - y0) * k
+        self._draw_overlays(out, ox + x0 / k, oy + y0 / k, sx, sy, cx, cy)
         return out
 
-    def _render_full(self, src, origin, cx, cy, size: Tuple[int, int]) -> np.ndarray:
+    def _render_full(self, src, origin, k, cx, cy, size: Tuple[int, int]) -> np.ndarray:
         h, w = src.shape[:2]
         W, H = size
         if (w, h) == (W, H):
@@ -332,7 +530,7 @@ class Recorder:
             interp = cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR
             out[dy:dy + nh, dx:dx + nw] = cv2.resize(src, (nw, nh), interpolation=interp)
         ox, oy = origin
-        self._draw_overlays(out, ox - dx / s, oy - dy / s, s, s, cx, cy)
+        self._draw_overlays(out, ox - dx / (s * k), oy - dy / (s * k), s * k, s * k, cx, cy)
         return out
 
     def _draw_overlays(self, out, x0, y0, sx, sy, cx, cy) -> None:
@@ -346,45 +544,12 @@ class Recorder:
                 draw_cursor(out, px, py, self.cfg.cursor_scale * max(0.7, min(1.5, ui)))
         self.keys.draw(out, ui)
 
-    # -- preview ----------------------------------------------------------
-    def _show_preview(self, frame: np.ndarray) -> None:
-        if self._win is None:
-            cv2.namedWindow(PREVIEW_TITLE, cv2.WINDOW_NORMAL)
-            self._win = PREVIEW_TITLE
-            hwnd = winutil.find_own_window(PREVIEW_TITLE)
-            winutil.set_exclude_from_capture(hwnd, True)
+    def _publish_preview(self, frame: np.ndarray) -> None:
         h, w = frame.shape[:2]
         ph = self.cfg.preview_height if h >= w else int(self.cfg.preview_height * 0.6)
         pw = max(1, int(ph * w / h))
-        small = cv2.resize(frame, (pw, ph), interpolation=cv2.INTER_AREA)
-        if self.recording and self.paused:
-            label, color = "PAUSED", (60, 200, 255)
-        elif self.recording:
-            label, color = f"REC {int(self.elapsed) // 60:02d}:{int(self.elapsed) % 60:02d}", (60, 60, 255)
-        else:
-            label, color = "preview (not recording)", (200, 200, 200)
-        cv2.circle(small, (20, 24), 8, color, -1)
-        cv2.putText(small, label, (36, 31), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 0, 0), 4, cv2.LINE_AA)
-        cv2.putText(small, label, (36, 31), cv2.FONT_HERSHEY_SIMPLEX, 0.65, color, 2, cv2.LINE_AA)
-        cv2.imshow(self._win, small)
-        cv2.waitKey(1)
-        try:
-            if cv2.getWindowProperty(self._win, cv2.WND_PROP_VISIBLE) < 1:
-                # User closed the preview with its X button.
-                self._win = None
-                self.cfg.preview = False
-                self._emit("preview")
-        except cv2.error:
-            self._win = None
-
-    def _close_preview(self) -> None:
-        if self._win is not None:
-            try:
-                cv2.destroyWindow(self._win)
-                cv2.waitKey(1)
-            except cv2.error:
-                pass
-            self._win = None
+        self.preview_image = cv2.resize(frame, (pw, ph), interpolation=cv2.INTER_AREA)
+        self.preview_seq += 1
 
     # -- main loop --------------------------------------------------------
     def run(self, stop_flag: Callable[[], bool]) -> None:
@@ -411,10 +576,9 @@ class Recorder:
                         time.sleep(0.2)
                 else:
                     self._camera = None
+                    self.preview_image = None
                     if self._frame_err:
                         self.error, self._frame_err = "", False
-                if not want_preview and self._win is not None:
-                    self._close_preview()
 
                 next_t += interval
                 sleep = next_t - time.monotonic()
@@ -424,45 +588,70 @@ class Recorder:
                     next_t = time.monotonic()
         finally:
             self._stop()
+            for _ in range(600):  # wait (max 60 s) for files to finish saving
+                if not self.saving:
+                    break
+                time.sleep(0.1)
             self.keys.stop()
             self.mouse.stop()
-            self._close_preview()
 
     def _frame(self, want_preview: bool) -> None:
-        src, origin = self._grab_source()
+        src, origin, k = self._grab_source()
         if src is None:
             if want_preview:
                 blank = np.full((540, 960, 3), 30, np.uint8)
                 cv2.putText(blank, self.source_label or "No source", (30, 270),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.9, (220, 220, 220), 2, cv2.LINE_AA)
-                self._show_preview(blank)
+                self._publish_preview(blank)
             return
-        self._last_src, self._last_origin = src, origin
+        self._last = (src, origin, k)
+        now = time.monotonic()
+        if self.recording and self._last_loop:
+            inst = 1.0 / max(1e-3, now - self._last_loop)
+            self.capture_fps = inst if not self.capture_fps else self.capture_fps * 0.9 + inst * 0.1
+        self._last_loop = now
         cx, cy = _cursor_pos()
 
         if self.recording:
             frames = []
             for t in self.tracks:
                 if t.name == "reel":
-                    frames.append((t, self._render_reel(src, origin, cx, cy)))
+                    frames.append((t, self._render_reel(src, origin, k, cx, cy)))
                 else:
-                    frames.append((t, self._render_full(src, origin, cx, cy, (t.width, t.height))))
+                    frames.append((t, self._render_full(src, origin, k, cx, cy, (t.width, t.height))))
             if not self.paused:
-                for t, f in frames:
-                    if not t.write(np.ascontiguousarray(f, dtype=np.uint8)):
-                        self.error = f"Encoder stopped unexpectedly [{t.name}]"
+                # Keep the video in step with real time: if capture fell
+                # behind, repeat this frame to fill the gap (so playback is
+                # never sped up); if we're ahead, skip writing this one.
+                fps = max(1, self.cfg.fps)
+                due = int(self.elapsed * fps) + 1
+                count = min(due - self._rec_frames, fps * 5)
+                if count > 0:
+                    ok = True
+                    for t, f in frames:
+                        if not t.write(np.ascontiguousarray(f, dtype=np.uint8), count):
+                            ok = False
+                            self.error = f"Encoder stopped unexpectedly [{t.name}]"
+                    if ok:
+                        self._rec_frames += count
+                    else:
                         self._emit("error")
                         self._stop()
-                        break
-                else:
-                    self._rec_frames += 1
+                        return
             if want_preview and frames:
-                self._show_preview(frames[0][1])
+                self._publish_preview(frames[0][1])
         elif want_preview:
-            mode = self.cfg.mode
-            if mode in ("reel", "both"):
-                frame = self._render_reel(src, origin, cx, cy)
+            if self.cfg.mode in ("reel", "both"):
+                frame = self._render_reel(src, origin, k, cx, cy)
             else:
                 h, w = src.shape[:2]
-                frame = self._render_full(src, origin, cx, cy, (w, h))
-            self._show_preview(frame)
+                frame = self._render_full(src, origin, k, cx, cy, (w, h))
+            self._publish_preview(frame)
+
+
+def _remove(path: str) -> None:
+    try:
+        if path and os.path.exists(path):
+            os.remove(path)
+    except OSError:
+        pass

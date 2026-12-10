@@ -7,13 +7,15 @@ settings panel and the command line both drive the same object.
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass
 from typing import Tuple
 
 
 def default_video_dir() -> str:
     home = os.path.expanduser("~")
-    return os.path.join(home, "Videos", "Reel Recorder")
+    folder = "Movies" if sys.platform == "darwin" else "Videos"
+    return os.path.join(home, folder, "Reel Recorder")
 
 
 @dataclass
@@ -39,12 +41,14 @@ class Config:
     video_dir: str = ""            # "" = Videos\Reel Recorder
     filename_prefix: str = "Screencapture"
     crf: int = 18                  # x264 quality (lower = better/bigger)
-    preset: str = "veryfast"
+    preset: str = "superfast"     # x264 speed when no GPU encoder is available
+    encoder: str = "auto"          # "auto" = GPU (NVIDIA/Intel/AMD) if available, "cpu" = x264
 
     # --- Reel camera -----------------------------------------------------
     # Camera stays still while the cursor is inside this middle share of the
-    # frame; once it leaves, the camera glides to re-centre the cursor.
-    reel_center_zone: float = 0.30
+    # frame (default: middle 22%); once it leaves, the camera glides to
+    # re-centre the cursor.
+    reel_center_zone: float = 0.22
     # Spring speed in Hz: higher = snappier, lower = floatier.
     reel_follow_speed: float = 1.1
 
@@ -60,20 +64,32 @@ class Config:
 
     show_keystrokes: bool = True
     modifiers_only: bool = False
-    overlay_duration_ms: int = 1600
-    overlay_fade_ms: int = 350
+    overlay_duration_ms: int = 3000
+    overlay_fade_ms: int = 600
     overlay_corner: str = "bottom-left"
     overlay_margin: int = 60
     overlay_font_scale: float = 1.4
-    overlay_max_items: int = 3
+    overlay_max_items: int = 4
 
     # --- Preview ---------------------------------------------------------
     preview: bool = True
-    preview_height: int = 780
+    preview_height: int = 720
+
+    # --- Audio -----------------------------------------------------------
+    record_mic: bool = False
+    mic_device: str = ""           # "" = Windows/macOS default microphone
+    record_system: bool = False    # computer sound ("what you hear")
+    system_device: str = ""        # macOS only: loopback input such as BlackHole
+
+    # --- Performance -----------------------------------------------------
+    # Very large screens (4K, Retina) are scaled to at most this width before
+    # processing so recording keeps up in real time. 0 = never scale.
+    max_capture_width: int = 2560
 
     # --- App behaviour ---------------------------------------------------
     hide_panel_from_capture: bool = True
-    minimise_on_record: bool = False
+    minimise_on_record: bool = False   # legacy, replaced by mini_bar
+    mini_bar: bool = True          # swap the panel for a small bar while recording
     check_updates: bool = True
 
     # --- Hotkeys ---------------------------------------------------------
@@ -82,6 +98,8 @@ class Config:
     preview_toggle_key: str = "f10"
     pause_key: str = "f11"
     quit_key: str = ""             # GUI app quits from its window
+
+    settings_version: int = 2
 
     def resolved_video_dir(self) -> str:
         return self.video_dir or default_video_dir()

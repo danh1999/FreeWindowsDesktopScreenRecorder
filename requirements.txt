@@ -1,7 +1,17 @@
-dxcam==0.0.5
+# Shared
 mss==9.0.2
 opencv-python==4.10.0.84
 numpy==1.26.4
-pynput==1.7.7
-pywin32==306
-imageio-ffmpeg==0.5.1
+pynput==1.8.1
+imageio-ffmpeg==0.6.0
+customtkinter==5.2.2
+pillow==10.4.0
+soundcard==0.4.6
+
+# Windows only
+dxcam==0.0.5; sys_platform == "win32"
+pywin32==306; sys_platform == "win32"
+
+# macOS only
+pyobjc-framework-Quartz==10.3.1; sys_platform == "darwin"
+pyobjc-framework-Cocoa==10.3.1; sys_platform == "darwin"
