@@ -58,6 +58,9 @@ def _usable(i: Dict) -> bool:
         return False
     if i.get("kCGWindowOwnerName", "") in _SKIP_OWNERS:
         return False
+    # Invisible helper windows (often full-screen) are not something to record.
+    if float(i.get("kCGWindowAlpha", 1)) < 0.05:
+        return False
     b = i.get("kCGWindowBounds") or {}
     return float(b.get("Width", 0)) > 50 and float(b.get("Height", 0)) > 50
 
@@ -140,15 +143,62 @@ class ForegroundTracker:
         self.last: Optional[int] = None
 
     def poll(self) -> Optional[int]:
-        for i in _window_infos():
+        front = _frontmost_pid()
+        if front == OWN_PID:
+            return self.last  # our panel is in front: keep the previous app
+        infos = _window_infos()
+        if front:
+            # The front app's own top window (list is front-to-back).
+            for i in infos:
+                if int(i.get("kCGWindowOwnerPID", 0)) == front and _usable(i):
+                    self.last = int(i["kCGWindowNumber"])
+                    return self.last
+        for i in infos:
             if int(i.get("kCGWindowLayer", 1)) != 0:
                 continue
             if int(i.get("kCGWindowOwnerPID", 0)) == OWN_PID:
-                return self.last  # our panel is in front: keep the previous app
+                return self.last
             if _usable(i):
                 self.last = int(i["kCGWindowNumber"])
                 return self.last
         return self.last
+
+
+def _frontmost_pid() -> int:
+    try:
+        import AppKit
+
+        app = AppKit.NSWorkspace.sharedWorkspace().frontmostApplication()
+        return int(app.processIdentifier()) if app is not None else 0
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def grab_window(wid: int):
+    """The window's own picture (BGR), even where other windows cover it."""
+    if Quartz is None:
+        return None
+    import numpy as np
+
+    img = Quartz.CGWindowListCreateImage(Quartz.CGRectNull, Quartz.kCGWindowListOptionIncludingWindow,
+                                         wid, Quartz.kCGWindowImageBoundsIgnoreFraming)
+    if img is None:
+        return None
+    w, h = Quartz.CGImageGetWidth(img), Quartz.CGImageGetHeight(img)
+    if w < 2 or h < 2:
+        return None
+    bpr = Quartz.CGImageGetBytesPerRow(img)
+    data = Quartz.CGDataProviderCopyData(Quartz.CGImageGetDataProvider(img))
+    arr = np.frombuffer(bytes(data), np.uint8).reshape(h, bpr // 4, 4)[:, :w, :3]
+    return np.ascontiguousarray(arr)
+
+
+def screen_permission_ok() -> bool:
+    try:
+        f = getattr(Quartz, "CGPreflightScreenCaptureAccess", None)
+        return bool(f()) if f is not None else True
+    except Exception:  # noqa: BLE001
+        return True
 
 
 def set_exclude_from_capture(_hwnd: int, exclude: bool) -> bool:

@@ -308,8 +308,11 @@ class Recorder:
         if plat.is_minimised(hwnd):
             self.source_label = "Window is minimised"
             return self._last if self._last else (None, (0, 0), 1.0)
-        rect = plat.window_rect(hwnd)
-        img = self.region.grab(rect)
+        rect = plat.window_rect(hwnd, clip=False)
+        img = plat.grab_window(hwnd)  # macOS: the window itself
+        if img is None:
+            rect = plat.window_rect(hwnd)
+            img = self.region.grab(rect)
         if img is None:
             return self._last if self._last else (None, (0, 0), 1.0)
         k = img.shape[1] / max(1, rect[2] - rect[0])
@@ -595,8 +598,16 @@ class Recorder:
             self.keys.stop()
             self.mouse.stop()
 
+    def _screen_allowed(self) -> bool:
+        now = time.monotonic()
+        if now - getattr(self, "_perm_checked", 0) > 3:
+            self._perm_checked, self._perm_ok = now, plat.screen_permission_ok()
+        return getattr(self, "_perm_ok", True)
+
     def _frame(self, want_preview: bool) -> None:
         src, origin, k = self._grab_source()
+        if src is not None and not self._screen_allowed():
+            self.source_label = "macOS Screen Recording permission is off: only the desktop is visible"
         if src is None:
             if want_preview:
                 blank = np.full((540, 960, 3), 30, np.uint8)
@@ -646,6 +657,11 @@ class Recorder:
             else:
                 h, w = src.shape[:2]
                 frame = self._render_full(src, origin, k, cx, cy, (w, h))
+            if not self._screen_allowed():
+                frame = frame.copy()
+                msg = "Allow Screen Recording in System Settings, then reopen"
+                cv2.rectangle(frame, (0, 0), (frame.shape[1], 70), (40, 40, 200), -1)
+                cv2.putText(frame, msg, (20, 46), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 255), 2, cv2.LINE_AA)
             self._publish_preview(frame)
 
 

@@ -211,3 +211,11 @@ def find_own_window(title: str) -> int:
     if not IS_WIN:
         return 0
     return int(user32.FindWindowW(None, title) or 0)
+
+
+def grab_window(_hwnd: int):
+    return None  # Windows: the recorder captures the window's area of the screen
+
+
+def screen_permission_ok() -> bool:
+    return True
