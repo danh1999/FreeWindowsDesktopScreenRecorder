@@ -193,13 +193,16 @@ class App:
             pass
         scale = ctk.ScalingTracker.get_window_scaling(self.root) or 1.0
         h = int(self.root.winfo_screenheight() / scale) - 110
-        self.root.geometry(f"460x{max(560, min(h, 980))}")
+        self._start_size = f"480x{max(560, min(h, 980))}"
+        self.root.geometry(self._start_size)
         self.root.minsize(440, 520)
-        self.root.resizable(False, True)
+        self.root.resizable(True, True)
 
         self._build()
         self._load_into_widgets()
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
+        # macOS can ignore a size set before the window is first shown: set it again.
+        self.root.after(150, lambda: self.root.geometry(self._start_size))
 
         self.engine = threading.Thread(target=self.recorder.run, args=(self.stop_event.is_set,),
                                        daemon=True, name="engine")
@@ -270,7 +273,9 @@ class App:
         self.keys_hint.pack(side="right")
 
         # ---- scrolling settings ----
-        sc = ctk.CTkScrollableFrame(r, fg_color=BG, scrollbar_button_color=BORDER,
+        # width: CTkScrollableFrame asks for only 200 px by default, which on
+        # macOS became the window's width.
+        sc = ctk.CTkScrollableFrame(r, width=440, fg_color=BG, scrollbar_button_color=BORDER,
                                     scrollbar_button_hover_color=SEG, corner_radius=0)
         sc.pack(fill="both", expand=True, pady=(0, 6))
         self.scroll = sc
