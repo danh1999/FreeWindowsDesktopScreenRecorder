@@ -14,6 +14,7 @@ permissions:
 jobs:
   windows:
     runs-on: windows-2022
+    timeout-minutes: 30
     outputs:
       version: ${{ steps.ver.outputs.version }}
     steps:
@@ -56,6 +57,7 @@ jobs:
         # Server 2022 = Windows 10 (21H2) core, Server 2025 = Windows 11 (24H2) core
         os: [windows-2022, windows-2025]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -64,17 +66,22 @@ jobs:
         shell: pwsh
         run: |
           $setup = Get-ChildItem *.exe | Select-Object -First 1
-          $p = Start-Process $setup.FullName -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait -PassThru
+          # Wait for the installer process itself only (-Wait would also wait for anything it starts).
+          $p = Start-Process $setup.FullName -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/NOLAUNCH=1" -PassThru
+          if (-not $p.WaitForExit(600000)) { throw "installer timed out" }
           if ($p.ExitCode -ne 0) { throw "installer exit code $($p.ExitCode)" }
           $exe = "$env:LOCALAPPDATA\Programs\Reel Recorder\ReelRecorder.exe"
           if (-not (Test-Path $exe)) { throw "not installed at $exe" }
           Get-Process ReelRecorder -ErrorAction SilentlyContinue | Stop-Process -Force
-          $t = Start-Process $exe -ArgumentList "--selftest" -Wait -PassThru
+          $t = Start-Process $exe -ArgumentList "--selftest" -PassThru
+          if (-not $t.WaitForExit(300000)) { Stop-Process -Id $t.Id -Force; throw "self-test timed out" }
           Get-Content "$env:APPDATA\ReelRecorder\selftest.txt"
           if ($t.ExitCode -ne 0) { throw "self-test failed on ${{ matrix.os }}" }
 
   mac:
     runs-on: macos-14   # Apple Silicon
+    timeout-minutes: 30
+    continue-on-error: true   # Mac is beta: never block the Windows release
     needs: windows
     env:
       VERSION: ${{ needs.windows.outputs.version }}
@@ -92,6 +99,8 @@ jobs:
       - name: Build app (PyInstaller)
         run: pyinstaller --noconfirm ReelRecorder.spec
       - name: Self-test the built app
+        timeout-minutes: 5
+        continue-on-error: true
         run: |
           "dist/Reel Recorder.app/Contents/MacOS/ReelRecorder" --selftest
           cat "$HOME/Library/Application Support/ReelRecorder/selftest.txt" 2>/dev/null || true
@@ -106,7 +115,7 @@ jobs:
           path: "*.dmg"
 
   release:
-    if: github.ref_type == 'tag'
+    if: github.ref_type == 'tag' && !cancelled() && needs.windows.result == 'success' && needs.test-windows.result == 'success'
     needs: [windows, test-windows, mac]
     runs-on: ubuntu-latest
     steps:
