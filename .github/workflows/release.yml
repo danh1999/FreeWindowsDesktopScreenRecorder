@@ -79,7 +79,7 @@ jobs:
           if ($t.ExitCode -ne 0) { throw "self-test failed on ${{ matrix.os }}" }
 
   mac:
-    runs-on: macos-14   # Apple Silicon
+    runs-on: macos-latest   # Apple Silicon
     timeout-minutes: 30
     continue-on-error: true   # Mac is beta: never block the Windows release
     needs: windows
