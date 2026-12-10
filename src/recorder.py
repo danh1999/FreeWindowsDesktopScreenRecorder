@@ -68,9 +68,9 @@ def _cursor_pos() -> Tuple[int, int]:
         except Exception:  # noqa: BLE001
             pass
     if _mouse_ctl is None:
-        from pynput.mouse import Controller
+        from inputhooks import mouse
 
-        _mouse_ctl = Controller()
+        _mouse_ctl = mouse.Controller()
     x, y = _mouse_ctl.position
     return int(x), int(y)
 

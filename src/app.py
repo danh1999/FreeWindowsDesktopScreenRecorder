@@ -47,6 +47,8 @@ RED = "#ff4757"
 RED_HOVER = "#e63e4d"
 GREEN = "#3ddc97"
 FAMILY = "SF Pro Text" if IS_MAC else "Segoe UI"
+# Mac keyboards send F-keys as media keys unless fn is held.
+HOTKEY_HINT = "fn+F9 record · fn+F11 pause" if IS_MAC else "F9 record · F11 pause · F10 preview"
 
 
 def F(size: int, weight: str = "normal"):
@@ -209,6 +211,8 @@ class App:
         self.root.after(66, self._preview_tick)
         if self.cfg.check_updates:
             self.root.after(2500, lambda: self.check_updates(silent=True))
+        if IS_MAC:
+            self.root.after(1200, self._mac_permissions)
 
     # ================================================================ build
     def _build(self) -> None:
@@ -261,7 +265,7 @@ class App:
                                   hover_color=HOVER, text_color="#c8cdd6", font=ctk.CTkFont(size=16),
                                   command=self._toggle_app_section)
         self.gear.pack(side="right", padx=10)
-        self.keys_hint = ctk.CTkLabel(foot, text="F9 record · F11 pause · F10 preview", font=F(12),
+        self.keys_hint = ctk.CTkLabel(foot, text=HOTKEY_HINT, font=F(12),
                                       text_color=MUTED)
         self.keys_hint.pack(side="right")
 
@@ -524,7 +528,7 @@ class App:
         c.hotkeys_enabled = v["hotkeys"].get()
         c.check_updates = v["updates"].get()
         c.encoder = "cpu" if self.encoder.get() == "CPU only" else "auto"
-        self.keys_hint.configure(text="F9 record · F11 pause · F10 preview" if c.hotkeys_enabled else "Hotkeys off")
+        self.keys_hint.configure(text=HOTKEY_HINT if c.hotkeys_enabled else "Hotkeys off")
         self._update_labels()
         self._apply_capture_exclusion()
         self._save()
@@ -638,9 +642,26 @@ class App:
                 except Exception:  # noqa: BLE001
                     pass
 
+    # ========================================================= mac access
+    def _mac_permissions(self) -> None:
+        import inputhooks
+
+        missing = inputhooks.permission_problems()
+        if not missing:
+            return
+        inputhooks.request_permissions()  # macOS shows its own prompts
+        msg = ("Reel Recorder needs these switched on in System Settings → Privacy & Security:\n\n"
+               + "\n".join(f"  •  {m}" for m in missing + (["Accessibility"] if "Input Monitoring" in missing else []))
+               + "\n\nScreen Recording lets it capture the screen; Input Monitoring and Accessibility "
+               "power the hotkeys, on-screen keys and clicks.\n\nAfter switching them on, quit Reel Recorder "
+               "and open it again.\n\nOpen System Settings now?")
+        if messagebox.askyesno(APP_NAME, msg):
+            pane = "Privacy_ScreenCapture" if "Screen Recording" in missing else "Privacy_ListenEvent"
+            subprocess.Popen(["open", f"x-apple.systempreferences:com.apple.preference.security?{pane}"])
+
     # ============================================================= hotkeys
     def _start_hotkeys(self) -> None:
-        from pynput import keyboard
+        from inputhooks import keyboard
 
         def on_press(key):
             if not self.cfg.hotkeys_enabled:

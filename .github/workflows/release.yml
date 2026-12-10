@@ -103,9 +103,8 @@ jobs:
           pip install -r requirements.txt pyinstaller==6.11.1
       - name: Build app (PyInstaller)
         run: pyinstaller --noconfirm ReelRecorder.spec
-      - name: Self-test the built app
+      - name: Self-test the built app (a failure stops the Mac download being published)
         timeout-minutes: 5
-        continue-on-error: true
         run: |
           "dist/Reel Recorder.app/Contents/MacOS/ReelRecorder" --selftest
           cat "$HOME/Library/Application Support/ReelRecorder/selftest.txt" 2>/dev/null || true

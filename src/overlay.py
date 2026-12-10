@@ -7,6 +7,7 @@ chips in a bottom corner.
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -14,7 +15,7 @@ from typing import List, Optional
 
 import cv2
 import numpy as np
-from pynput import keyboard, mouse
+from inputhooks import keyboard, mouse
 
 from config import Config
 
@@ -82,6 +83,9 @@ _MOD_LABEL = {
     "cmd_l": "Win",
     "cmd_r": "Win",
 }
+if sys.platform == "darwin":
+    _MOD_LABEL.update({k: "Cmd" for k in ("cmd", "cmd_l", "cmd_r")})
+    _MOD_LABEL.update({k: "Option" for k in ("alt", "alt_l", "alt_r", "alt_gr")})
 
 _KEY_LABEL = {
     "space": "Space",

@@ -42,7 +42,29 @@ def run() -> int:
         return f"opencv {cv2.__version__}, numpy {numpy.__version__}, ctk {customtkinter.__version__}"
 
     check("core modules", imports)
-    check("pynput (hotkeys/keystrokes)", lambda: __import__("pynput.keyboard") and "", required=True)
+    def hooks():
+        import inputhooks
+
+        return "Quartz event tap" if inputhooks.IS_MAC else "pynput"
+
+    check("keyboard/mouse hooks", hooks)
+
+    def listeners():
+        # Actually start the keyboard + mouse listeners for a moment: the step
+        # that crashed v1.1.3 on macOS. A crash here kills the self-test.
+        from config import Config
+        from overlay import KeystrokeOverlay, MouseOverlay
+
+        cfg = Config()
+        k, m = KeystrokeOverlay(cfg), MouseOverlay(cfg)
+        k.start()
+        m.start()
+        time.sleep(2.0)
+        k.stop()
+        m.stop()
+        return "started and stopped"
+
+    check("start keyboard/mouse listeners", listeners)
 
     def ff():
         import recorder

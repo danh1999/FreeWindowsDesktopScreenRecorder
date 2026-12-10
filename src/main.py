@@ -15,7 +15,7 @@ import plat
 
 plat.set_dpi_aware()
 
-from pynput import keyboard  # noqa: E402
+from inputhooks import keyboard  # noqa: E402
 
 import settings  # noqa: E402
 from capture import release_all  # noqa: E402
